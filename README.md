@@ -5,6 +5,8 @@ Asisten input pesanan berbasis AI yang mengubah pesan customer berbahasa Indones
 > Capstone Project Dicoding Bootcamp · ID Tim **DB15-I021**
 > Tema: *AI-Assisted Custom Order Management: Natural Language Processing untuk Retail Hampers dan Personalized Gifts*
 
+**Demo:** https://firaza-order-extraction.streamlit.app
+
 ## Daftar Isi
 
 1. [Project Overview](#1-project-overview)
@@ -44,6 +46,7 @@ Membangun asisten input pesanan yang membantu admin mengubah pesan customer menj
 | Aturan (normalizer, katalog, field wajib) | Merapikan nilai produk dan warna, serta menandai field wajib yang kosong atau nilai di luar katalog |
 | Generative AI (Gemini) | Menyusun ringkasan pesanan dari JSON terstruktur, dengan cadangan ringkasan berbasis template |
 | Admin | Memeriksa dan mengoreksi form sebelum ringkasan dibuat |
+| Inferensi NumPy | Bobot `word_crf` diekspor ke `.npz` dan dijalankan tanpa PyTorch (LSTM dua arah dan Viterbi ditulis ulang dengan NumPy), sehingga ringan untuk hosting gratis |
 
 ### Ruang lingkup
 
@@ -53,7 +56,7 @@ Membangun asisten input pesanan yang membantu admin mengubah pesan customer menj
 ### Kepatuhan terhadap aturan capstone
 
 - Model ekstraksi dibangun dan dilatih sendiri dari nol (PyTorch), tanpa model pretrained, AutoML, atau repositori proyek AI milik pihak lain.
-- Layer CRF memakai library `pytorch-crf` (hanya layer; seluruh bobot model dilatih dari nol pada data sendiri).
+- Layer CRF memakai library `pytorch-crf` hanya saat training (seluruh bobot dilatih dari nol pada data sendiri). Saat deploy, inferensi tidak memakai PyTorch maupun `pytorch-crf`.
 - Gemini hanya dipakai sebagai fitur tambahan untuk ringkasan, bukan untuk ekstraksi. Tanpa Gemini, aplikasi tetap berjalan dengan ringkasan template.
 - Tidak ada dataset publik yang dipakai. Seluruh data latih dan uji dibuat sendiri (sintetis dan tulisan tangan).
 
@@ -125,6 +128,12 @@ flowchart TD
     L --> M["Gemini (input JSON terstruktur) atau ringkasan template"]
     M --> N["Ringkasan pesanan"]
 ```
+**Dua cara menjalankan aplikasi**
+
+| Mode | Cara kerja | Dependensi inti |
+|---|---|---|
+| **Streamlit (deploy)** | `streamlit_app/app.py` memanggil modul `src/` langsung, tanpa server API. Model dimuat dari `models/word_crf_np.npz` lewat `src/np_infer.py`. | streamlit, numpy, scikit-learn, joblib, google-genai |
+| **FastAPI + React (lokal)** | Alur awal dengan endpoint `/extract`, `/summarize`, `/catalog`, `/health`. Memakai checkpoint PyTorch. | PyTorch, pytorch-crf, FastAPI, Node.js |
 
 **Alur singkat**
 
@@ -215,6 +224,13 @@ token
 - **Tanpa CRF:** loss cross-entropy per token dan dekode dengan argmax.
 - **Confidence:** per token berupa probabilitas softmax dari emission pada tag terpilih (penanda kasar). Per kalimat berupa probabilitas jalur Viterbi dari CRF.
 - Semua bobot dilatih dari nol.
+**Inferensi NumPy.** Untuk deploy, bobot `word_crf.pt` diekspor oleh `export_numpy.py` ke `models/word_crf_np.npz` (embedding, bobot dua arah LSTM dengan bias digabung, layer linear, dan transisi CRF). `src/np_infer.py` menghitung LSTM, Viterbi, dan confidence dengan NumPy (float64), tanpa PyTorch. Confidence token dan kalimat dihitung dengan cara yang sama seperti di versi PyTorch.
+
+- Hanya varian **word + CRF** yang didukung (tanpa CharCNN). Model lain (`word_softmax`, `char_*`) hanya dapat dijalankan lewat PyTorch.
+- *Inferensi NumPy.** Untuk deploy, bobot `word_crf.pt` diekspor oleh `export_numpy.py` ke `models/word_crf_np.npz` (embedding, bobot dua arah LSTM dengan bias digabung, layer linear, dan transisi CRF). `src/np_infer.py` menghitung LSTM, Viterbi, dan confidence dengan NumPy (float64), tanpa PyTorch. Confidence token dan kalimat dihitung dengan cara yang sama seperti di versi PyTorch.
+
+- Hanya varian **word + CRF** yang didukung (tanpa CharCNN). Model lain (`word_softmax`, `char_*`) hanya dapat dijalankan lewat PyTorch.
+- **Uji paritas:** `python export_numpy.py` membandingkan NumPy dengan PyTorch pada 304 kalimat (4 contoh manual dan 300 pesan pertama test sintetis). Dinyatakan lolos jika tag identik di semua kalimat dan selisih maksimum confidence di bawah 1e-4. Hasil: `tag identik: 304/304`.
 
 ### 4.5 Konfigurasi training
 
@@ -338,14 +354,12 @@ Pada iterasi awal, model dengan CharCNN gagal mengenali nama baru (recall nama p
 | Kategori | Teknologi |
 |---|---|
 | Bahasa | Python 3.14.7, JavaScript (JSX) |
-| Deep learning | PyTorch 2.14.1, pytorch-crf 0.7.2 |
-| Machine learning klasik | scikit-learn 1.9.1, joblib 1.6.0 |
-| Evaluasi | seqeval 1.2.2 |
-| Data | NumPy 2.5.4, pandas 3.1.0 |
-| Backend | FastAPI 0.162.0, Uvicorn 0.54.0, Pydantic 2.14.1 |
-| Generative AI | Gemini API lewat `google-genai` 3.6.1 (kunci dari Google AI Studio) |
-| Frontend | React 19, Vite 8, Tailwind CSS 4 (plugin Vite; tema di `index.css`), gaya antarmuka di `App.css` |
-| Tools | Kaggle Notebook (pelatihan), Node.js 22, Git dan GitHub |
+| **Antarmuka (deploy)** | Streamlit 1.67.0 |
+| **Inferensi (deploy)** | NumPy 2.5.4, scikit-learn 1.9.1, joblib 1.6.0 |
+| Generative AI | Gemini API lewat `google-genai` 3.6.1 |
+| **Training dan ekspor** | PyTorch 2.14.1, pytorch-crf 0.7.2, seqeval 1.2.2, pandas 3.1.0 |
+| Alternatif lokal | FastAPI 0.162.0, Uvicorn 0.54.0, Pydantic 2.14.1, React 19, Vite 8, Tailwind CSS 4 |
+| Tools | Kaggle Notebook (pelatihan), Node.js 22, Git dan GitHub, Streamlit Community Cloud |
 
 Versi di atas adalah versi yang digunakan pada saat pengembangan (lihat `requirements.txt` dan `frontend/package.json`).
 
@@ -355,32 +369,25 @@ Versi di atas adalah versi yang digunakan pada saat pengembangan (lihat `require
 
 ```text
 firaza-order-extraction/
-├── notebooks/
-│   └── capstone-project-firaza.ipynb   # pipeline lengkap: data, baseline, training, evaluasi, klasifier
-├── src/                                # kode yang dipakai aplikasi
-│   ├── api/main.py                     # FastAPI: /health, /catalog, /extract, /summarize
-│   ├── schema.py                       # entitas, tag BIO, katalog, aturan field wajib
-│   ├── tokenizer.py                    # tokenizer (+ posisi karakter)
-│   ├── preprocess.py                   # kosakata, encoding, DataLoader
-│   ├── model.py                        # BiLSTM, CharCNN, CRF, confidence, load checkpoint
-│   ├── classifier.py                   # klasifier jenis pesanan (TF-IDF + Logistic Regression)
-│   ├── normalizer.py                   # normalisasi produk dan warna ke katalog
-│   └── summarizer.py                   # ringkasan: Gemini dengan cadangan template
-├── frontend/                           # antarmuka React (Vite)
-│   ├── src/App.jsx                     # komponen utama (form, sorotan, katalog, ringkasan)
-│   ├── src/App.css, index.css          # gaya antarmuka dan tema
-│   └── package.json
-├── models/                             # model terlatih
-│   ├── word_crf.pt                     # model yang dipakai aplikasi
+├── streamlit_app/
+│   └── app.py                          # antarmuka Streamlit (entry point deploy)
+├── src/
+│   ├── np_infer.py                     # inferensi BiLSTM-CRF dengan NumPy
+│   ├── model.py                        # BiLSTM, CharCNN, CRF (PyTorch; training dan ekspor)
+│   ├── classifier.py, normalizer.py, summarizer.py
+│   ├── schema.py, tokenizer.py, preprocess.py
+│   └── api/main.py                     # FastAPI (alternatif lokal)
+├── export_numpy.py                     # ekspor .pt ke .npz + uji paritas
+├── frontend/                           # React (alternatif lokal)
+├── notebooks/capstone-project-firaza.ipynb
+├── models/
+│   ├── word_crf.pt                     # checkpoint PyTorch
+│   ├── word_crf_np.npz                 # bobot NumPy (dipakai Streamlit)
 │   ├── word_softmax.pt, char_softmax.pt, char_crf.pt
-│   └── order_clf.joblib                # klasifier jenis pesanan
-├── data/
-│   ├── processed/                      # train, val, test sintetis (.jsonl) dan statistik
-│   ├── handwritten_raw.txt             # sumber test tulisan tangan (anotasi [LABEL: teks])
-│   └── handwritten_test.jsonl          # hasil konversi ke format BIO
-├── docs/                               # skor evaluasi dan riwayat training (.json)
-├── legacy/                             # skrip versi lokal awal (arsip)
-├── requirements.txt
+│   └── order_clf.joblib
+├── data/processed/, data/handwritten_*
+├── docs/, legacy/
+├── requirements.txt                    # dependensi deploy
 └── README.md
 ```
 
@@ -392,58 +399,8 @@ Catatan:
 
 ---
 
-## 8. Installation & Setup
 
-### Prasyarat
-
-- Python 3.14.7 (versi yang diuji; versi 3.11 atau lebih baru yang didukung oleh PyTorch 2.14 seharusnya dapat dipakai)
-- Node.js 22 dan npm
-- (Opsional) kunci Gemini API dari [Google AI Studio](https://aistudio.google.com) untuk ringkasan berbasis Gemini
-
-### Backend
-
-```bash
-git clone <URL-REPOSITORI>
-cd firaza-order-extraction
-
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-
-export GEMINI_API_KEY="..."        # opsional; tanpa ini ringkasan memakai template
-uvicorn src.api.main:app --reload
-```
-
-Backend berjalan di `http://127.0.0.1:8000` dan dokumentasi API interaktif tersedia di `http://127.0.0.1:8000/docs`. Cek `GET /health`: nilai `model` harus `word_crf.pt` dan `classifier_loaded` harus `true`.
-
-### Frontend
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-Buka `http://localhost:5173`. Pada mode pengembangan, frontend memanggil backend di `http://127.0.0.1:8000`.
-
-**Opsional, satu server:** jalankan `npm run build` di folder `frontend`, lalu jalankan `uvicorn` dari root repositori. Backend akan menyajikan hasil build di `http://127.0.0.1:8000`.
-
-### Variabel lingkungan
-
-| Variabel | Default | Fungsi |
-|---|---|---|
-| `MODEL_PATH` | `models/word_crf.pt` | Checkpoint model ekstraksi yang dimuat backend |
-| `LOW_CONF` | `0.60` | Ambang confidence token untuk penanda "cek" |
-| `GEMINI_API_KEY` | tidak ada | Kunci Gemini API; tanpa kunci ini ringkasan memakai template |
-| `GEMINI_MODELS` | `gemini-3.5-flash,gemini-2.5-flash` | Daftar model Gemini yang dicoba berurutan |
-| `GEMINI_MAX_CALLS` | `50` | Batas panggilan Gemini per proses server |
-| `VITE_API_URL` | `http://127.0.0.1:8000` (mode dev) | Alamat backend yang dipakai frontend |
-
-Contoh mengganti model: `MODEL_PATH=models/char_crf.pt uvicorn src.api.main:app --reload`.
-
-> Jangan menyimpan `GEMINI_API_KEY` di dalam kode atau di repositori. Gunakan variabel lingkungan.
-
-### Melatih ulang model (opsional)
+## 8. Melatih ulang model (opsional)
 
 Jalankan `notebooks/capstone-project-firaza.ipynb` (dikembangkan di Kaggle; koneksi internet diperlukan untuk `pip install pytorch-crf seqeval`). Notebook menghasilkan data, model, dan skor evaluasi. Salin hasilnya ke folder `models/`, `data/`, dan `docs/`. Normalisasi kata di `src/preprocess.py` harus sama dengan yang dipakai saat training. Klasifier dapat dilatih ulang secara lokal dengan `python -m src.classifier` (membaca `data/processed`).
 
@@ -453,12 +410,8 @@ Jalankan `notebooks/capstone-project-firaza.ipynb` (dikembangkan di Kaggle; kone
 
 ### Tampilan aplikasi
 
-<!--
-Tambahkan screenshot UI final di sini, simpan di docs/images/, lalu aktifkan baris di bawah.
-
 ![Pesan lengkap](docs/images/ui-pesan-lengkap.png)
 ![Pesan tidak lengkap](docs/images/ui-pesan-tidak-lengkap.png)
--->
 
 ### Langkah penggunaan
 
@@ -477,82 +430,6 @@ Tambahkan screenshot UI final di sini, simpan di docs/images/, lalu aktifkan bar
 | **di luar katalog** (abu-abu) | Nilai produk, warna, ukuran, atau jumlah tidak cocok dengan katalog |
 | **Dikoreksi otomatis** (hijau) | Nilai dipetakan ke istilah katalog; tombol "pakai teks asli" mengembalikan tulisan customer |
 
-### API Reference
-
-**`POST /extract`**
-
-```bash
-curl -s -X POST http://127.0.0.1:8000/extract \
-  -H "Content-Type: application/json" \
-  -d '{"text":"kak mau pesan sajadah 2 pcs"}'
-```
-
-Struktur respons:
-
-| Field | Isi |
-|---|---|
-| `model` | Nama checkpoint yang dipakai |
-| `text` | Teks asli |
-| `jenis_pesanan`, `jenis_confidence` | Jenis pesanan dan keyakinan klasifier |
-| `entities` | Nilai entitas per label |
-| `spans` | Daftar span: `label`, `text`, `start`, `end`, `confidence`, `low_confidence` |
-| `missing_fields` | Field wajib yang masih kosong |
-| `low_confidence` | Label yang memiliki span dengan confidence rendah |
-| `sentence_confidence` | Probabilitas jalur Viterbi untuk kalimat |
-| `normalisasi` | Untuk `PRODUK` dan `WARNA`: nilai asli dan hasil normalisasi (atau `null`) |
-
-Contoh respons (diringkas; `spans`, confidence, dan `normalisasi` dihilangkan):
-
-```json
-{
-  "model": "word_crf.pt",
-  "text": "kak mau pesan sajadah 2 pcs",
-  "jenis_pesanan": "Custom Sajadah",
-  "entities": {
-    "PRODUK": ["sajadah"],
-    "JUMLAH": ["2 pcs"]
-  },
-  "missing_fields": ["NAMA_PERSONALISASI", "UKURAN", "TENGGAT"]
-}
-```
-
-Informasi yang tidak ada di pesan (nama, ukuran, tenggat) tidak ditebak, melainkan ditandai sebagai field wajib yang kosong.
-
-**`POST /summarize`**
-
-Menerima isi form yang sudah dikoreksi:
-
-```json
-{
-  "jenis_pesanan": "Custom Sajadah",
-  "entities": {
-    "PRODUK": ["sajadah travel"],
-    "JUMLAH": ["2 pcs"],
-    "NAMA_PERSONALISASI": ["Aisyah"],
-    "WARNA": ["navy"],
-    "UKURAN": ["70x140"],
-    "TENGGAT": ["tanggal 20 november"]
-  }
-}
-```
-
-Contoh respons (teks dari Gemini dapat bervariasi):
-
-```json
-{
-  "summary": "Pesanan Custom Sajadah terdiri dari 2 pcs sajadah travel berwarna navy ukuran 70x140 dengan personalisasi nama \"Aisyah\". Tenggat waktu penyelesaian pesanan ini adalah tanggal 20 november dan seluruh field wajib telah terisi lengkap.",
-  "source": "gemini:gemini-3.5-flash",
-  "note": null,
-  "missing_fields": []
-}
-```
-
-Perlindungan pada ringkasan: input ke Gemini hanya JSON terstruktur (bukan chat mentah), instruksi sistem melarang penambahan informasi, suhu 0, semua angka pada ringkasan diperiksa terhadap data terstruktur, hasil di-cache, dan jumlah panggilan dibatasi. Jika kunci tidak ada, panggilan gagal, atau pemeriksaan tidak lolos, ringkasan template dipakai dan `note` menjelaskan alasannya.
-
-**`GET /health`** dan **`GET /catalog`** tidak membutuhkan input.
-
----
-
 ## 10. Limitations & Future Improvements
 
 ### Keterbatasan
@@ -568,6 +445,9 @@ Perlindungan pada ringkasan: input ke Gemini hanya JSON terstruktur (bukan chat 
 - **Normalizer** hanya mencakup produk dan warna, berbasis kemiripan huruf, dan tidak memahami makna.
 - **Ringkasan Gemini** bergantung pada layanan eksternal (ketersediaan model dan kuota). Pemeriksaan kesetiaan baru mencakup angka.
 - **Cakupan fitur:** tidak ada autentikasi, penyimpanan pesanan, atau integrasi dengan WhatsApp dan marketplace.
+- **Inferensi NumPy hanya untuk `word_crf`.** Model lain perlu PyTorch. Perulangan LSTM ditulis dengan Python murni, jadi cukup untuk pesan chat pendek (batas 300 token) tetapi tidak dioptimalkan untuk teks panjang atau beban tinggi.
+- **Hosting gratis:** aplikasi bisa tertidur saat tidak dipakai dan butuh waktu memuat model saat dibuka pertama kali. Kuota Gemini terbatas.
+- **Klasifier bergantung versi scikit-learn.** Jika `order_clf.joblib` gagal dimuat, aplikasi melatih ulang dari `data/processed/train.jsonl`, sehingga hasilnya bisa sedikit berbeda dari klasifier yang dievaluasi.
 
 ### Rencana pengembangan
 
