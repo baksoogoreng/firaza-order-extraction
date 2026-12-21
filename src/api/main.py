@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from src import schema as S
@@ -39,12 +38,6 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Firaza Order Extraction API", version="0.2", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],  # React (Vite)
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 
 # ---------------------------------------------------------------------------
@@ -139,9 +132,12 @@ def catalog():
                    "berlaku_untuk": sorted(S.SIZE_CATEGORIES)},
         "satuan_jumlah": S.QTY_UNITS,
         "jenis_pesanan": S.ORDER_TYPES,
+        # field_wajib: pesanan custom (perilaku default API); polos tanpa field "personal"
         "field_wajib": {"semua_produk": S.ALWAYS_REQUIRED,
-                        **{cat: rule["required"] for cat, rule in S.FIELD_RULES.items()
-                           if cat != "unknown"}},
+                        **{cat: rule["required"] + rule["personal"]
+                           for cat, rule in S.FIELD_RULES.items() if cat != "unknown"}},
+        "wajib_jika_personalisasi": {cat: rule["personal"] for cat, rule in S.FIELD_RULES.items()
+                                     if rule["personal"]},
     }
 
 @app.post("/extract", response_model=ExtractResponse)

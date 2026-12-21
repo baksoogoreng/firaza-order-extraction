@@ -14,7 +14,8 @@ from typing import Dict, List, Optional
 from src import schema as S
 
 GEMINI_MODELS = [m.strip() for m in
-                 os.getenv("GEMINI_MODELS", "gemini-3.5-flash,gemini-2.5-flash").split(",")]
+                 os.getenv("GEMINI_MODELS",
+                           "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")]
 MAX_CALLS = int(os.getenv("GEMINI_MAX_CALLS", "50"))   # batas panggilan per proses server
 _CACHE: Dict[str, dict] = {}
 _CALLS = {"n": 0}
@@ -77,7 +78,7 @@ def summarize_order(jenis: Optional[str], entities: Dict[str, List[str]],
         out["note"] = "batas panggilan Gemini tercapai: memakai ringkasan template"
     else:
         from google.genai import types
-        last_error = None
+        errors = []
         for model_name in GEMINI_MODELS:
             try:
                 _CALLS["n"] += 1
@@ -90,10 +91,10 @@ def summarize_order(jenis: Optional[str], entities: Dict[str, List[str]],
                 if text and summary_is_faithful(text, data):
                     out = {"summary": text, "source": f"gemini:{model_name}", "note": None}
                     break
-                last_error = "ringkasan kosong atau gagal pemeriksaan angka"
+                errors.append(f"{model_name}: ringkasan kosong atau gagal pemeriksaan angka")
             except Exception as e:
-                last_error = str(e)[:150]
-        if out["source"] == "template" and last_error:
-            out["note"] = f"memakai template ({last_error})"
+                errors.append(f"{model_name}: {str(e)[:80]}")
+        if out["source"] == "template" and errors:
+            out["note"] = "memakai template (" + " | ".join(errors) + ")"
     _CACHE[key] = out
     return out

@@ -93,15 +93,22 @@ Membangun asisten input pesanan yang membantu admin mengubah pesan customer menj
 
 ### Aturan field wajib
 
-`Produk` dan `Jumlah` wajib untuk semua pesanan. Field tambahan menurut kategori:
+`Produk` dan `Jumlah` wajib untuk semua pesanan. Field tambahan menurut kategori, dibedakan antara pesanan polos dan pesanan yang dipersonalisasi (bordir atau cetak nama):
 
-| Kategori | Wajib tambahan |
-|---|---|
-| Sajadah, Handuk | nama personalisasi, ukuran, tenggat |
-| Mug dan tumbler | nama personalisasi, tenggat |
-| Hampers dan kado | tenggat |
-| Mukena | ukuran |
-| Produk tidak dikenali | tenggat |
+| Kategori | Wajib tambahan | Tambahan jika dipersonalisasi |
+|---|---|---|
+| Sajadah, Handuk | ukuran, warna | nama personalisasi, tenggat |
+| Mug dan tumbler | - | nama personalisasi, tenggat |
+| Hampers dan kado | tenggat | - |
+| Mukena | ukuran, warna | - |
+| Produk tidak dikenali | tenggat | - |
+
+Status personalisasi ditentukan dengan urutan berikut:
+
+1. Pilihan customer di form pesan ("Polos saja" atau "Pakai nama"). Produk yang namanya mengandung "bordir" selalu dianggap dipersonalisasi.
+2. Tanpa pilihan (pesanan chat bebas atau input manual admin): dianggap dipersonalisasi jika model menemukan nama personalisasi atau pesan memuat kata seperti "bordir", "custom", "cetak", atau "nama". Ini hanya nilai awal; admin bisa mengubahnya lewat toggle di form.
+
+API FastAPI tidak menerima pilihan ini, sehingga tetap menganggap sajadah, handuk, dan mug sebagai pesanan custom.
 
 Kategori ditentukan dari kata kunci pada produk. Jika produk bertypo parah sehingga kata kunci gagal, kategori diturunkan dari jenis pesanan hasil klasifier.
 
@@ -111,7 +118,7 @@ Kategori ditentukan dari kata kunci pada produk. Jika produk bertypo parah sehin
 
 ```mermaid
 flowchart TD
-    A["Pesan customer (teks bebas)"] --> B["Frontend React: POST /extract"]
+    A["Pesan customer (teks bebas)"] --> B["Streamlit (atau POST /extract di API)"]
     B --> C["Tokenizer + posisi karakter"]
     C --> D["BiLSTM-CRF word_crf: tag BIO per token"]
     D --> E["Span entitas + confidence"]
@@ -119,31 +126,31 @@ flowchart TD
     E --> G["Normalizer produk dan warna ke katalog"]
     E --> H["Cek field wajib per produk"]
     F --> H
-    G --> I["Respons JSON"]
+    G --> I["Hasil ekstraksi"]
     H --> I
     F --> I
-    I --> J["Frontend: sorotan entitas, form yang bisa diedit, badge peringatan"]
+    I --> J["Halaman admin: sorotan entitas, form yang bisa diedit, badge peringatan"]
     J --> K["Admin memeriksa dan mengoreksi form"]
-    K --> L["POST /summarize"]
+    K --> L["Konfirmasi / buat ringkasan"]
     L --> M["Gemini (input JSON terstruktur) atau ringkasan template"]
     M --> N["Ringkasan pesanan"]
 ```
-**Dua cara menjalankan aplikasi**
+**Dua pintu ke model yang sama**
 
-| Mode | Cara kerja | Dependensi inti |
+| Komponen | Cara kerja | Dependensi inti |
 |---|---|---|
-| **Streamlit (deploy)** | `streamlit_app/app.py` memanggil modul `src/` langsung, tanpa server API. Model dimuat dari `models/word_crf_np.npz` lewat `src/np_infer.py`. | streamlit, numpy, scikit-learn, joblib, google-genai |
-| **FastAPI + React (lokal)** | Alur awal dengan endpoint `/extract`, `/summarize`, `/catalog`, `/health`. Memakai checkpoint PyTorch. | PyTorch, pytorch-crf, FastAPI, Node.js |
+| **Antarmuka web (Streamlit, deploy)** | `streamlit_app/app.py` memanggil modul `src/` langsung. Model dimuat dari `models/word_crf_np.npz` lewat `src/np_infer.py`. | streamlit, numpy, scikit-learn, joblib, google-genai |
+| **API (FastAPI, lokal)** | `src/api/main.py` menyediakan endpoint JSON untuk dipakai program lain. Memakai checkpoint PyTorch. | FastAPI, Uvicorn, PyTorch, pytorch-crf |
 
 **Alur singkat**
 
-1. Admin menempelkan pesan customer di frontend. Frontend mengirimnya ke `POST /extract`.
-2. Backend memecah teks menjadi token (beserta posisi karakter), lalu BiLSTM-CRF memprediksi tag BIO per token. Tag dijadikan span entitas dengan confidence.
+1. Customer mengirim pesan dari katalog atau menu "Tulis pesanan" (atau admin menempelkan chat lewat "Input pesan manual").
+2. Teks dipecah menjadi token (beserta posisi karakter), lalu BiLSTM-CRF memprediksi tag BIO per token. Tag dijadikan span entitas dengan confidence.
 3. Klasifier menentukan jenis pesanan dari teks. Normalizer memetakan produk dan warna ke istilah katalog. Aturan field wajib menentukan field yang masih kosong.
-4. Frontend menampilkan sorotan pada teks asli dan mengisi form. Admin mengoreksi form bila perlu.
-5. Admin menekan "Buat ringkasan pesanan". Isi form dikirim ke `POST /summarize`, yang menghitung ulang field wajib kosong dan membuat ringkasan.
+4. Halaman admin menampilkan sorotan pada teks asli dan mengisi form. Admin mengoreksi form atau meminta info tambahan ke customer.
+5. Saat pesanan dikonfirmasi, ringkasan dibuat oleh Gemini dari isi form (atau template bila Gemini tidak tersedia).
 
-**Endpoint backend**
+**Endpoint API**
 
 | Endpoint | Fungsi |
 |---|---|
@@ -224,10 +231,8 @@ token
 - **Tanpa CRF:** loss cross-entropy per token dan dekode dengan argmax.
 - **Confidence:** per token berupa probabilitas softmax dari emission pada tag terpilih (penanda kasar). Per kalimat berupa probabilitas jalur Viterbi dari CRF.
 - Semua bobot dilatih dari nol.
-**Inferensi NumPy.** Untuk deploy, bobot `word_crf.pt` diekspor oleh `export_numpy.py` ke `models/word_crf_np.npz` (embedding, bobot dua arah LSTM dengan bias digabung, layer linear, dan transisi CRF). `src/np_infer.py` menghitung LSTM, Viterbi, dan confidence dengan NumPy (float64), tanpa PyTorch. Confidence token dan kalimat dihitung dengan cara yang sama seperti di versi PyTorch.
 
-- Hanya varian **word + CRF** yang didukung (tanpa CharCNN). Model lain (`word_softmax`, `char_*`) hanya dapat dijalankan lewat PyTorch.
-- *Inferensi NumPy.** Untuk deploy, bobot `word_crf.pt` diekspor oleh `export_numpy.py` ke `models/word_crf_np.npz` (embedding, bobot dua arah LSTM dengan bias digabung, layer linear, dan transisi CRF). `src/np_infer.py` menghitung LSTM, Viterbi, dan confidence dengan NumPy (float64), tanpa PyTorch. Confidence token dan kalimat dihitung dengan cara yang sama seperti di versi PyTorch.
+**Inferensi NumPy.** Untuk deploy, bobot `word_crf.pt` diekspor oleh `export_numpy.py` ke `models/word_crf_np.npz` (embedding, bobot dua arah LSTM dengan bias digabung, layer linear, dan transisi CRF). `src/np_infer.py` menghitung LSTM, Viterbi, dan confidence dengan NumPy (float64), tanpa PyTorch. Confidence token dan kalimat dihitung dengan cara yang sama seperti di versi PyTorch.
 
 - Hanya varian **word + CRF** yang didukung (tanpa CharCNN). Model lain (`word_softmax`, `char_*`) hanya dapat dijalankan lewat PyTorch.
 - **Uji paritas:** `python export_numpy.py` membandingkan NumPy dengan PyTorch pada 304 kalimat (4 contoh manual dan 300 pesan pertama test sintetis). Dinyatakan lolos jika tag identik di semua kalimat dan selisih maksimum confidence di bawah 1e-4. Hasil: `tag identik: 304/304`.
@@ -353,15 +358,15 @@ Pada iterasi awal, model dengan CharCNN gagal mengenali nama baru (recall nama p
 
 | Kategori | Teknologi |
 |---|---|
-| Bahasa | Python 3.14.7, JavaScript (JSX) |
+| Bahasa | Python 3.14.7 |
 | **Antarmuka (deploy)** | Streamlit 1.67.0 |
 | **Inferensi (deploy)** | NumPy 2.5.4, scikit-learn 1.9.1, joblib 1.6.0 |
 | Generative AI | Gemini API lewat `google-genai` 3.6.1 |
 | **Training dan ekspor** | PyTorch 2.14.1, pytorch-crf 0.7.2, seqeval 1.2.2, pandas 3.1.0 |
-| Alternatif lokal | FastAPI 0.162.0, Uvicorn 0.54.0, Pydantic 2.14.1, React 19, Vite 8, Tailwind CSS 4 |
-| Tools | Kaggle Notebook (pelatihan), Node.js 22, Git dan GitHub, Streamlit Community Cloud |
+| API | FastAPI 0.162.0, Uvicorn 0.54.0, Pydantic 2.14.1 |
+| Tools | Kaggle Notebook (pelatihan), Git dan GitHub, Streamlit Community Cloud |
 
-Versi di atas adalah versi yang digunakan pada saat pengembangan (lihat `requirements.txt` dan `frontend/package.json`).
+Versi di atas adalah versi yang digunakan pada saat pengembangan (lihat `requirements.txt`).
 
 ---
 
@@ -379,9 +384,8 @@ firaza-order-extraction/
 │   ├── model.py                        # BiLSTM, CharCNN, CRF (PyTorch; training dan ekspor)
 │   ├── classifier.py, normalizer.py, summarizer.py
 │   ├── schema.py, tokenizer.py, preprocess.py
-│   └── api/main.py                     # FastAPI (alternatif lokal)
+│   └── api/main.py                     # FastAPI (endpoint JSON)
 ├── export_numpy.py                     # ekspor .pt ke .npz + uji paritas
-├── frontend/                           # React (alternatif lokal)
 ├── notebooks/capstone-project-firaza.ipynb
 ├── models/
 │   ├── word_crf.pt                     # checkpoint PyTorch
@@ -390,7 +394,8 @@ firaza-order-extraction/
 │   └── order_clf.joblib
 ├── data/processed/, data/handwritten_*
 ├── docs/, legacy/
-├── requirements.txt                    # dependensi deploy
+├── requirements.txt                    # dependensi lengkap (training, API, notebook)
+├── streamlit_app/requirements.txt      # dependensi deploy Streamlit
 └── README.md
 ```
 
@@ -403,7 +408,38 @@ Catatan:
 ---
 
 
-## 8. Melatih ulang model (opsional)
+## 8. Installation & Setup
+
+```bash
+git clone https://github.com/baksoogoreng/firaza-order-extraction.git
+cd firaza-order-extraction
+python -m venv .venv && source .venv/bin/activate
+```
+
+**Antarmuka web (Streamlit)**
+
+```bash
+pip install -r streamlit_app/requirements.txt
+streamlit run streamlit_app/app.py
+```
+
+Untuk ringkasan Gemini, buat `.streamlit/secrets.toml` berisi `GEMINI_API_KEY = "..."` (file ini tidak ikut di-commit). Di Streamlit Community Cloud, isi kunci yang sama di **App settings → Secrets**. Tanpa kunci, ringkasan memakai template.
+
+**API (FastAPI)**
+
+```bash
+pip install -r requirements.txt
+uvicorn src.api.main:app --reload
+```
+
+Dokumentasi interaktif tersedia di `http://127.0.0.1:8000/docs`. Contoh:
+
+```bash
+curl -X POST http://127.0.0.1:8000/extract -H "Content-Type: application/json" \
+  -d '{"text": "mau pesan sajadah travel 2 pcs nama Aisyah warna navy ukuran 70x140"}'
+```
+
+### Melatih ulang model (opsional)
 
 Jalankan `notebooks/capstone-project-firaza.ipynb` (dikembangkan di Kaggle; koneksi internet diperlukan untuk `pip install pytorch-crf seqeval`). Notebook menghasilkan data, model, dan skor evaluasi. Salin hasilnya ke folder `models/`, `data/`, dan `docs/`. Normalisasi kata di `src/preprocess.py` harus sama dengan yang dipakai saat training. Klasifier dapat dilatih ulang secara lokal dengan `python -m src.classifier` (membaca `data/processed`).
 
@@ -424,8 +460,9 @@ Aplikasi demo punya dua peran yang bisa diganti lewat tombol **Customer / Admin*
 
 1. Buka **Katalog**, pilih kategori atau cari produk, lalu klik **Pesan sekarang**.
 2. Tulis pesanan seperti chat biasa (singkatan dan typo tidak masalah). Sebelum terkirim, AI memeriksa kelengkapan dan memberi tahu info yang belum disebut (misalnya ukuran atau tanggal dibutuhkan). Customer bisa melengkapinya atau tetap mengirim.
-3. Menu **Pesan custom** dipakai untuk pesanan tanpa memilih produk dulu.
-4. Menu **Pesanan saya** menampilkan status (dikirim, dikonfirmasi, diproduksi, selesai), percakapan dengan admin, dan kotak balasan bila admin meminta info tambahan.
+3. Untuk sajadah, handuk, dan mug, customer memilih **Polos saja** atau **Pakai nama** (bordir/cetak). Info yang diminta menyesuaikan pilihan ini.
+4. Menu **Tulis pesanan** dipakai untuk pesanan tanpa memilih produk dulu.
+5. Menu **Pesanan saya** menampilkan status (dibuat, dikonfirmasi, diproduksi, selesai), percakapan dengan admin, dan kotak balasan bila admin meminta info tambahan.
 
 **Sebagai admin**
 
@@ -454,6 +491,8 @@ Aplikasi demo punya dua peran yang bisa diganti lewat tombol **Customer / Admin*
 - **Satu seed pelatihan.** Selisih kecil antar model tidak dapat dinyatakan signifikan.
 - **Generalisasi ke chat bebas masih lemah.** Pada pengujian manual, model dapat salah melabeli kata di luar kosakata latih (misalnya kata obrolan seperti "ga" diberi label produk) dan tidak mengenali ukuran di luar daftar ukuran latih (misalnya `20x40cm`). Masalah lain yang tercatat: nama dua kata tanpa penghubung, warna di luar daftar, dan angka yang menempel pada satuan (misalnya `10lusin`).
 - **Klasifier jenis pesanan:** kelas `Ready Stock` dan `Other` adalah asumsi desain. Akurasi pada tulisan tangan (0,7471) lebih rendah daripada aturan kata kunci (0,7931).
+- **Klasifier tidak membedakan pesanan polos dan custom.** Pada data latih, label jenis pesanan ditentukan oleh produk (semua handuk berlabel `Custom Handuk`, termasuk 125 pesan tanpa nama personalisasi). Aplikasi mengubah jenis menjadi `Ready Stock` hanya jika customer memilih "Polos saja"; perbaikan yang sebenarnya butuh perubahan label di generator dan pelatihan ulang.
+- **Pesanan berisi beberapa item tidak dipasangkan.** Entitas diekstrak secara datar, sehingga pada "2 sajadah navy dan 3 handuk cream" tidak diketahui warna mana untuk produk mana. Admin perlu memisahkannya secara manual.
 - **Katalog dan aturan field wajib adalah asumsi desain** dan belum divalidasi dengan Firaza.
 - **Confidence per token** adalah probabilitas softmax emission (penanda kasar), bukan marginal CRF, dan ambang 0,60 belum dikalibrasi.
 - **Normalizer** hanya mencakup produk dan warna, berbasis kemiripan huruf, dan tidak memahami makna.
@@ -498,6 +537,6 @@ Rujukan berikut menjadi dasar konsep arsitektur; implementasi ditulis sendiri.
 - [PyTorch](https://pytorch.org) dan [pytorch-crf](https://github.com/kmkurn/pytorch-crf) (layer CRF)
 - [scikit-learn](https://scikit-learn.org), [seqeval](https://github.com/chakki-works/seqeval), NumPy, pandas, joblib
 - [FastAPI](https://fastapi.tiangolo.com), Uvicorn, Pydantic
-- [React](https://react.dev), [Vite](https://vite.dev), [Tailwind CSS](https://tailwindcss.com)
+- [Streamlit](https://streamlit.io) dan Streamlit Community Cloud
 - [Gemini API](https://ai.google.dev) (`google-genai`) dan Google AI Studio
 - Kaggle Notebooks sebagai lingkungan pelatihan

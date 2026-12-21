@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import streamlit as st
 
 import fz_pipeline as P
+from src import schema as S
 
 try:
     from zoneinfo import ZoneInfo
@@ -21,7 +22,7 @@ STATUS = {
     "produksi": {"admin": "Diproduksi", "cust": "Sedang diproduksi", "color": "yellow"},
     "selesai": {"admin": "Selesai", "cust": "Selesai", "color": "green"},
 }
-STEPS = [("baru", "Pesanan dikirim"), ("dikonfirmasi", "Dikonfirmasi"),
+STEPS = [("baru", "Pesanan dibuat"), ("dikonfirmasi", "Dikonfirmasi"),
          ("produksi", "Diproduksi"), ("selesai", "Selesai")]
 STEP_INDEX = {"baru": 0, "klarifikasi": 0, "dikonfirmasi": 1, "produksi": 2, "selesai": 3}
 
@@ -49,19 +50,43 @@ def _next_id():
     return f"FRZ-{st.session_state['seq']}"
 
 
-def create_order(text, name, phone="", source="Website", mine=False, when=None, status="baru"):
-    """Buat pesanan baru dan langsung jalankan ekstraksi AI. Raise ValueError bila gagal."""
+def prepare(text, product_hint=None, personalized=None):
+    """Ekstraksi + aturan pesanan, dipakai saat cek kelengkapan dan saat membuat pesanan.
+    product_hint  : produk dari kartu katalog (cadangan bila model tidak membacanya)
+    personalized  : pilihan eksplisit customer (None = belum ada pilihan, ditebak dari pesan)"""
     res = P.run_extract(text)
     if res is None:
         raise ValueError("Pesan tidak berisi kata.")
     form, corr = P.form_from_result(res)
+    from_card = False
+    if product_hint and not form["PRODUK"].strip():
+        form["PRODUK"], from_card = product_hint, True
+    if product_hint and S.always_personalized(product_hint):
+        personalized = True
+    explicit = personalized is not None
+    if not explicit:
+        personalized = S.infer_personalized(text, res["entities"])
+    jenis = res["jenis"]
+    if explicit and not personalized and jenis in ("Custom Sajadah", "Custom Handuk"):
+        jenis = "Ready Stock"        # customer sendiri memilih polos
+    return {"res": res, "form": form, "corr": corr, "from_card": from_card, "jenis": jenis,
+            "personalized": personalized, "pers_source": "customer" if explicit else "kata kunci"}
+
+
+def create_order(text, name, phone="", source="Website", mine=False, when=None, status="baru",
+                 product_hint=None, personalized=None):
+    """Buat pesanan baru dan langsung jalankan ekstraksi AI. Raise ValueError bila gagal."""
+    d = prepare(text, product_hint, personalized)
+    res, form, corr = d["res"], d["form"], d["corr"]
     t = when or now()
     o = {
         "id": _next_id(), "created": t, "name": (name or "").strip() or "Customer",
         "phone": (phone or "").strip(), "source": source, "mine": mine,
         "status": status, "unread": status == "baru", "replied": False, "filled": [],
         "messages": [{"by": "customer", "text": text, "time": t, "spans": res["spans"]}],
-        "analysis": res, "form": form, "corrections": corr, "jenis": res["jenis"],
+        "analysis": res, "form": form, "corrections": corr, "jenis": d["jenis"],
+        "personalized": d["personalized"], "pers_source": d["pers_source"],
+        "product_from_card": form["PRODUK"] if d["from_card"] else None,
         "summary": None,
     }
     orders().insert(0, o)
@@ -81,6 +106,10 @@ def add_customer_reply(o, text):
                 o["form"][k] = v
                 filled.append(k)
                 st.session_state.pop(P.field_key(o["id"], k), None)
+    # balasan berisi nama padahal awalnya hanya ditebak polos: anggap dipersonalisasi
+    if "NAMA_PERSONALISASI" in filled and not o["personalized"] and o["pers_source"] != "customer":
+        o["personalized"] = True
+        st.session_state.pop(f"pers:{o['id']}", None)
     o["messages"].append({"by": "customer", "text": text, "time": now(),
                           "spans": res["spans"] if res else []})
     o.update(status="baru", unread=True, replied=True, filled=filled)

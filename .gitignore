@@ -20,7 +20,3 @@ data_lama/
 models_lama/
 kaggle_export/
 firaza_artifacts.zip
-
-# frontend
-frontend/node_modules/
-frontend/dist/

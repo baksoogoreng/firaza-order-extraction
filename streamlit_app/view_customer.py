@@ -9,7 +9,7 @@ from fz_ui import esc
 from src import schema as S
 
 PAGES = {"katalog": ":material/storefront: Katalog",
-         "custom": ":material/edit_note: Pesan custom",
+         "custom": ":material/edit_note: Tulis pesanan",
          "saya": ":material/receipt_long: Pesanan saya"}
 
 PLACEHOLDER = ("Contoh: mau pesan sajadah travel 2 pcs, nama Aisyah warna navy "
@@ -53,8 +53,9 @@ def _fill(prefix, text):
     st.session_state[_text_key(prefix)] = text
 
 
-def _submit(prefix, name, phone, text):
-    o = store.create_order(text, name, phone, "Website", mine=True)
+def _submit(prefix, name, phone, text, term=None, personalized=None):
+    o = store.create_order(text, name, phone, "Website", mine=True,
+                           product_hint=term, personalized=personalized)
     st.session_state["profile"] = {"name": name.strip(), "phone": phone.strip()}
     st.session_state.pop(prefix + "_check", None)
     st.session_state[prefix + "_nonce"] = st.session_state.get(prefix + "_nonce", 0) + 1
@@ -68,12 +69,23 @@ def order_form(prefix, term=None, in_dialog=False):
     prof = ss.get("profile", {"name": "", "phone": ""})
     p = C.PRODUCT_BY_TERM.get(term)
 
+    pers = None                      # None = tidak ada pilihan (ditebak dari isi pesan)
     if p:
         st.html(f'<div class="fz-mini"><div class="e">{p["emoji"]}</div><div>'
                 f'<div class="n">{esc(p["name"])}</div>'
                 f'<div class="p">mulai {C.rupiah(p["price"])}</div></div></div>')
+        if S.can_personalize(p["category"]):
+            if S.always_personalized(p["term"]):
+                pers = True
+                st.caption("✨ Produk ini selalu dibuat dengan bordir nama.")
+            else:
+                choice = st.segmented_control(
+                    "Mau ditambah nama (bordir/cetak)?", ["polos", "nama"], default="polos",
+                    required=True, key=f"{prefix}_pers", width="stretch",
+                    format_func=lambda c: "Polos saja" if c == "polos" else "✨ Pakai nama")
+                pers = choice == "nama"
         need = "".join(f'<span class="fz-chip need">{esc(P.FRIENDLY[f])}</span>'
-                       for f in C.required_for(p["category"]))
+                       for f in C.required_for(p["category"], pers))
         extra = ""
         if p["category"] in S.SIZE_CATEGORIES:
             sizes = "".join(f'<span class="fz-chip">{s}</span>' for s in S.SIZE_LETTERS + S.SIZE_DIMS)
@@ -92,7 +104,7 @@ def order_form(prefix, term=None, in_dialog=False):
 
     txt = text.strip()
     chk = ss.get(prefix + "_check")
-    pending = chk is not None and chk["text"] == txt
+    pending = chk is not None and (chk["text"], chk["pers"]) == (txt, pers)
     if pending:
         miss = ", ".join(f"**{P.FRIENDLY[f]}**" for f in chk["missing"])
         st.warning(f"Sepertinya kamu belum menyebutkan {miss}. Tambahkan ke pesan supaya lebih cepat "
@@ -109,20 +121,16 @@ def order_form(prefix, term=None, in_dialog=False):
         return
     if not pending:
         try:
-            res = P.run_extract(txt)
+            d = store.prepare(txt, term, pers)
         except ValueError as e:
             st.error(str(e))
             return
-        if res is None:
-            st.error("Pesannya belum berisi kata.")
-            return
-        form, _ = P.form_from_result(res)
-        missing = P.missing_of(form, res["jenis"])
+        missing = P.missing_of(d["form"], d["jenis"], d["personalized"])
         if missing:
-            ss[prefix + "_check"] = {"text": txt, "missing": missing}
+            ss[prefix + "_check"] = {"text": txt, "pers": pers, "missing": missing}
             st.rerun(scope="fragment" if in_dialog else "app")
     try:
-        _submit(prefix, name, phone, txt)
+        _submit(prefix, name, phone, txt, term, pers)
     except ValueError as e:
         st.error(str(e))
 
@@ -138,7 +146,8 @@ def page_catalog():
     ui.section("Katalog", "Semua produk custom bisa dipersonalisasi dengan nama atau inisial.")
     c1, c2 = st.columns([3, 1.3], vertical_alignment="center")
     with c1:
-        cat = st.pills("Kategori", ["semua", *C.CATEGORIES], default="semua", key="cat_filter",
+        st.session_state.setdefault("cat_filter", "semua")
+        cat = st.pills("Kategori", ["semua", *C.CATEGORIES], key="cat_filter",
                        label_visibility="collapsed",
                        format_func=lambda c: "Semua" if c == "semua"
                        else f'{C.CATEGORIES[c]["icon"]} {C.CATEGORIES[c]["name"]}')
@@ -191,6 +200,9 @@ def _order_details(o):
     rows = []
     if o.get("jenis"):
         rows.append(("Jenis pesanan", o["jenis"]))
+    cat = S.order_category(P.entities_of(o["form"]), o["jenis"])
+    if S.can_personalize(cat):
+        rows.append(("Personalisasi", "Ya, pakai nama" if o["personalized"] else "Polos"))
     for key, _, friendly, _ in P.LABELS:
         if o["form"].get(key, "").strip():
             rows.append((friendly[0].upper() + friendly[1:], o["form"][key]))

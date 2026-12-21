@@ -79,19 +79,29 @@ def empty_result() -> dict:
 # Aturan field per kategori produk (ASUMSI DESAIN, belum divalidasi ke Firaza)
 ALWAYS_REQUIRED: List[str] = ["PRODUK", "JUMLAH"]
 
+# required : wajib untuk semua pesanan kategori tsb (polos maupun custom)
+# personal : wajib tambahan HANYA jika pesanan dipersonalisasi (bordir/cetak nama),
+#            karena ada nama yang harus diproduksi dan waktu produksinya
 FIELD_RULES: Dict[str, Dict[str, List[str]]] = {
-    "sajadah": {"required": ["NAMA_PERSONALISASI", "UKURAN", "TENGGAT"],
+    "sajadah": {"required": ["UKURAN", "WARNA"],
+                "personal": ["NAMA_PERSONALISASI", "TENGGAT"],
+                "optional": []},
+    "handuk":  {"required": ["UKURAN", "WARNA"],
+                "personal": ["NAMA_PERSONALISASI", "TENGGAT"],
+                "optional": []},
+    "mug":     {"required": [],
+                "personal": ["NAMA_PERSONALISASI", "TENGGAT"],
                 "optional": ["WARNA"]},
-    "handuk":  {"required": ["NAMA_PERSONALISASI", "UKURAN", "TENGGAT"],
-                "optional": ["WARNA"]},
-    "mug":     {"required": ["NAMA_PERSONALISASI", "TENGGAT"],
-                "optional": ["WARNA"]},
-    "hampers": {"required": ["TENGGAT"],
+    "hampers": {"required": ["TENGGAT"], "personal": [],
                 "optional": ["WARNA", "TEKS_KARTU", "PENERIMA_ACARA"]},
-    "mukena":  {"required": ["UKURAN"],
-                "optional": ["WARNA", "TENGGAT"]},
-    "unknown": {"required": ["TENGGAT"], "optional": []},
+    "mukena":  {"required": ["UKURAN", "WARNA"], "personal": [],
+                "optional": ["TENGGAT"]},
+    "unknown": {"required": ["TENGGAT"], "personal": [], "optional": []},
 }
+
+# kata yang menandakan customer meminta personalisasi (dipakai bila tidak ada pilihan eksplisit)
+PERSONAL_KEYWORDS = ["bordir", "custom", "costum", "kustom", "cetak", "sablon",
+                     "personal", "nama", "nm ", "inisial", "tulisan"]
 
 # kata kunci -> kategori (dicek berurutan, memakai substring)
 CATEGORY_KEYWORDS = [
@@ -121,15 +131,49 @@ ORDER_TYPE_CATEGORY = {
 }  # "Other" sengaja tidak dipetakan (bisa mug, tumbler, dll.)
 
 
-def missing_fields(entities: Dict[str, List[str]], order_type: str | None = None) -> List[str]:
-    """Label wajib yang masih kosong. Tidak menebak nilai apa pun.
-    Kategori dari kata kunci produk; kalau gagal (mis. typo), pakai jenis pesanan."""
+def order_category(entities: Dict[str, List[str]], order_type: str | None = None) -> str:
+    """Kategori dari kata kunci produk; kalau gagal (mis. typo), pakai jenis pesanan."""
     products = entities.get("PRODUK") or []
     cat = category_of(products[0] if products else None)
     if cat == "unknown" and order_type:
         cat = ORDER_TYPE_CATEGORY.get(order_type, "unknown")
-    needed = ALWAYS_REQUIRED + FIELD_RULES[cat]["required"]
-    return [f for f in needed if not entities.get(f)]
+    return cat
+
+
+def can_personalize(category: str) -> bool:
+    """Kategori yang punya pilihan polos vs dipersonalisasi."""
+    return bool(FIELD_RULES.get(category, FIELD_RULES["unknown"])["personal"])
+
+
+def always_personalized(product_text: str | None) -> bool:
+    """Produk yang menurut namanya selalu dipersonalisasi (mis. 'handuk bordir')."""
+    return "bordir" in (product_text or "").lower()
+
+
+def infer_personalized(text: str, entities: Dict[str, List[str]]) -> bool:
+    """Tebakan awal TANPA pilihan eksplisit customer: ya jika ada nama personalisasi
+    atau kata seperti 'bordir'/'custom'/'nama' di pesan. Admin tetap bisa mengubahnya."""
+    if entities.get("NAMA_PERSONALISASI"):
+        return True
+    t = f" {(text or '').lower()} "
+    return any(k in t for k in PERSONAL_KEYWORDS)
+
+
+def required_fields(category: str, personalized: bool | None = None) -> List[str]:
+    """Field wajib untuk kategori. personalized=None mempertahankan perilaku lama
+    (sajadah/handuk/mug dianggap custom)."""
+    rule = FIELD_RULES.get(category, FIELD_RULES["unknown"])
+    needed = ALWAYS_REQUIRED + rule["required"]
+    if personalized is None or personalized:
+        needed = needed + rule["personal"]
+    return needed
+
+
+def missing_fields(entities: Dict[str, List[str]], order_type: str | None = None,
+                   personalized: bool | None = None) -> List[str]:
+    """Label wajib yang masih kosong. Tidak menebak nilai apa pun."""
+    cat = order_category(entities, order_type)
+    return [f for f in required_fields(cat, personalized) if not entities.get(f)]
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +313,13 @@ if __name__ == "__main__":
                                            "NAMA_PERSONALISASI": ["Aisyah"],
                                            "TENGGAT": ["besok"]})
     assert "UKURAN" in missing_fields({"PRODUK": ["sjadah"], "JUMLAH": ["2 pc"]}, "Custom Sajadah")
+    # d) handuk polos: tidak wajib nama/tenggat, tapi tetap wajib ukuran dan warna
+    polos = missing_fields({"PRODUK": ["handuk"], "JUMLAH": ["2 pcs"]}, personalized=False)
+    assert polos == ["UKURAN", "WARNA"], polos
+    custom = missing_fields({"PRODUK": ["handuk"], "JUMLAH": ["2 pcs"]}, personalized=True)
+    assert {"NAMA_PERSONALISASI", "TENGGAT"} <= set(custom), custom
+    assert infer_personalized("mau handuk 2 pcs nm Dewi", {}) is True
+    assert infer_personalized("mau handuk 2 pcs warna navy", {}) is False
     print("OK. Jumlah tag:", len(TAGS))
     print("Nama per split:", {k: len(v) for k, v in NAMES_BY_SPLIT.items()})
     print("Contoh output kosong:", empty_result())

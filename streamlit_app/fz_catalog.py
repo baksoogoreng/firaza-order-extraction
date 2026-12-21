@@ -54,7 +54,6 @@ def rupiah(n: int) -> str:
     return "Rp" + f"{n:,}".replace(",", ".")
 
 
-def required_for(category: str):
+def required_for(category: str, personalized=None):
     """Field wajib untuk kategori (sama dengan aturan di schema)."""
-    rule = S.FIELD_RULES.get(category, S.FIELD_RULES["unknown"])
-    return S.ALWAYS_REQUIRED + [f for f in rule["required"] if f not in S.ALWAYS_REQUIRED]
+    return S.required_fields(category, personalized)

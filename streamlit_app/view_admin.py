@@ -33,6 +33,10 @@ def _jenis_key(oid):
     return f"jenis:{oid}"
 
 
+def _pers_key(oid):
+    return f"pers:{oid}"
+
+
 def _select(oid):
     st.session_state["sel"] = oid
 
@@ -46,6 +50,8 @@ def _sync_from_widgets(o):
             o["form"][key] = ss[k]
     if _jenis_key(o["id"]) in ss:
         o["jenis"] = ss[_jenis_key(o["id"])] or None
+    if _pers_key(o["id"]) in ss:
+        o["personalized"] = ss[_pers_key(o["id"])]
 
 
 def _revert(oid, key):
@@ -99,7 +105,7 @@ def _make_summary(o, missing):
 
 # ---------------------------------------------------------------- kotak masuk
 def _inbox_card(o, selected):
-    missing = P.missing_of(o["form"], o["jenis"])
+    missing = P.order_missing(o)
     badges = [ui.status_badge(o["status"], "admin")]
     if missing and o["status"] in ("baru", "klarifikasi"):
         badges.append(ui.badge(f"{len(missing)} info kurang", "red"))
@@ -126,6 +132,7 @@ def _detail(o):
     for key, *_ in P.LABELS:
         ss.setdefault(P.field_key(oid, key), o["form"].get(key, ""))
     ss.setdefault(_jenis_key(oid), o["jenis"] or "")
+    ss.setdefault(_pers_key(oid), bool(o["personalized"]))
     a = o["analysis"]
 
     # ---- percakapan + analisis AI
@@ -160,7 +167,15 @@ def _detail(o):
                      format_func=lambda x: x or "(belum ditentukan)")
         jenis = ss[_jenis_key(oid)] or None
         form_now = {k: ss[P.field_key(oid, k)] for k, *_ in P.LABELS}
-        missing = P.missing_of(form_now, jenis)
+        cat = S.order_category(P.entities_of(form_now), jenis)
+        pers = o["personalized"]
+        if S.can_personalize(cat):
+            src = ("dipilih customer" if o["pers_source"] == "customer"
+                   else "tebakan awal dari isi pesan")
+            st.toggle("Pesanan dipersonalisasi (bordir/cetak nama)", key=_pers_key(oid),
+                      help=f"Nilai awal: {src}. Jika aktif, nama personalisasi dan tenggat menjadi wajib.")
+            pers = ss[_pers_key(oid)]
+        missing = P.missing_of(form_now, jenis, pers)
         low = set(a["low"])
 
         cols = st.columns(2)
@@ -171,6 +186,9 @@ def _detail(o):
                 notes = []
                 if key in missing:
                     notes.append('<span class="red">● wajib, belum ada</span>')
+                elif key == "PRODUK" and o["product_from_card"] and value == o["product_from_card"]:
+                    notes.append('<span class="green">diambil dari produk yang dipilih customer '
+                                 'di katalog</span>')
                 elif key in low and value.strip():
                     notes.append('<span class="amber">● AI kurang yakin, mohon dicek</span>')
                 fixes = [(x, y) for x, y in o["corrections"].get(key, []) if y in value]
@@ -254,7 +272,8 @@ def page_inbox():
         n = len(store.orders()) if sts is None else store.count(*sts)
         return f"{name} ({n})"
 
-    flt = st.pills("Filter", list(FILTERS), default="semua", key="adm_filter",
+    st.session_state.setdefault("adm_filter", "semua")
+    flt = st.pills("Filter", list(FILTERS), key="adm_filter",
                    format_func=fmt, label_visibility="collapsed") or "semua"
     sts = FILTERS[flt][1]
     lst = [o for o in store.orders() if sts is None or o["status"] in sts]
@@ -333,10 +352,13 @@ def page_catalog():
     with right:
         with st.container(border=True, key="card_rules"):
             st.markdown("**Field wajib**")
-            rows = [{"Kategori": "Semua produk", "Wajib": ", ".join(P.NAME[f] for f in S.ALWAYS_REQUIRED)}]
+            names = lambda fs: ", ".join(P.NAME[f] for f in fs) or "-"
+            rows = [{"Kategori": "Semua produk", "Wajib": names(S.ALWAYS_REQUIRED),
+                     "+ Jika pakai nama": "-"}]
             for cat, rule in S.FIELD_RULES.items():
                 name = C.CATEGORIES.get(cat, {}).get("name", "Produk tidak dikenali")
-                rows.append({"Kategori": name, "Wajib": "+ " + ", ".join(P.NAME[f] for f in rule["required"])})
+                rows.append({"Kategori": name, "Wajib": "+ " + names(rule["required"]),
+                             "+ Jika pakai nama": names(rule["personal"])})
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         with st.container(border=True, key="card_opts"):
             chips = lambda xs: '<div class="fz-chips">' + "".join(
