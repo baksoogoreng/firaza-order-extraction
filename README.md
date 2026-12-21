@@ -370,7 +370,10 @@ Versi di atas adalah versi yang digunakan pada saat pengembangan (lihat `require
 ```text
 firaza-order-extraction/
 ├── streamlit_app/
-│   └── app.py                          # antarmuka Streamlit (entry point deploy)
+│   ├── app.py                          # entry point deploy (tombol ganti peran)
+│   ├── view_customer.py, view_admin.py # tampilan customer dan admin
+│   ├── fz_pipeline.py, fz_store.py     # pipeline AI dan penyimpanan pesanan per sesi
+│   └── fz_catalog.py, fz_ui.py, style.css
 ├── src/
 │   ├── np_infer.py                     # inferensi BiLSTM-CRF dengan NumPy
 │   ├── model.py                        # BiLSTM, CharCNN, CRF (PyTorch; training dan ekspor)
@@ -413,22 +416,33 @@ Jalankan `notebooks/capstone-project-firaza.ipynb` (dikembangkan di Kaggle; kone
 ![Pesan lengkap](docs/images/ui-pesan-lengkap.png)
 ![Pesan tidak lengkap](docs/images/ui-pesan-tidak-lengkap.png)
 
-### Langkah penggunaan
+### Langkah penggunaan (Streamlit)
 
-1. Tempel pesan customer di kotak **Pesan customer**, atau pilih salah satu tombol contoh (#1 sampai #4).
-2. Klik **Ekstrak pesanan**. Teks akan ditampilkan dengan sorotan berwarna untuk tiap entitas, dan form terisi otomatis.
-3. Periksa badge pada form (lihat tabel di bawah), lalu koreksi isi form bila perlu.
-4. Klik **Buat ringkasan pesanan**. Ringkasan dibuat dari isi form yang sudah dikoreksi. Keterangan **Sumber** menunjukkan apakah ringkasan berasal dari Gemini atau dari template.
-5. Kartu **Katalog tersedia** di bagian bawah menampilkan produk, warna, ukuran, satuan, dan aturan field wajib.
+Aplikasi demo punya dua peran yang bisa diganti lewat tombol **Customer / Admin** di kanan atas (tanpa login, khusus demo). Pesanan disimpan per sesi browser, dan sudah ada beberapa pesanan contoh dari customer lain.
 
-### Arti penanda di form
+**Sebagai customer**
+
+1. Buka **Katalog**, pilih kategori atau cari produk, lalu klik **Pesan sekarang**.
+2. Tulis pesanan seperti chat biasa (singkatan dan typo tidak masalah). Sebelum terkirim, AI memeriksa kelengkapan dan memberi tahu info yang belum disebut (misalnya ukuran atau tanggal dibutuhkan). Customer bisa melengkapinya atau tetap mengirim.
+3. Menu **Pesan custom** dipakai untuk pesanan tanpa memilih produk dulu.
+4. Menu **Pesanan saya** menampilkan status (dikirim, dikonfirmasi, diproduksi, selesai), percakapan dengan admin, dan kotak balasan bila admin meminta info tambahan.
+
+**Sebagai admin**
+
+1. **Pesanan masuk** berisi ringkasan jumlah per status, filter, dan daftar pesanan. Klik **Buka pesanan** untuk melihat detail.
+2. Detail menampilkan analisis AI (jenis pesanan, keyakinan, sorotan entitas pada chat) dan form data pesanan yang terisi otomatis dan bisa diedit.
+3. **Minta info tambahan** membuat draft pesan dari field wajib yang kosong. Saat customer membalas, AI mengekstrak balasannya dan hanya mengisi field yang masih kosong.
+4. **Konfirmasi pesanan** aktif setelah semua field wajib terisi, lalu otomatis membuat ringkasan (Gemini atau template). Setelah itu status bisa dilanjutkan ke **Mulai produksi** dan **Tandai selesai**; customer melihat setiap perubahan status.
+5. **Input pesan manual** dipakai untuk menempel chat dari WhatsApp atau marketplace. **Katalog & aturan** menampilkan katalog dan aturan field wajib.
+
+### Arti penanda di form admin
 
 | Penanda | Arti |
 |---|---|
-| **wajib, kosong** (merah) | Field wajib untuk produk tersebut belum terisi |
-| **cek** (kuning) / garis putus-putus pada sorotan | Model kurang yakin (confidence di bawah 0,60) |
+| **wajib, belum ada** (merah) | Field wajib untuk produk tersebut belum terisi |
+| **AI kurang yakin** (kuning) / garis putus-putus pada sorotan | Model kurang yakin (confidence di bawah 0,60) |
 | **di luar katalog** (abu-abu) | Nilai produk, warna, ukuran, atau jumlah tidak cocok dengan katalog |
-| **Dikoreksi otomatis** (hijau) | Nilai dipetakan ke istilah katalog; tombol "pakai teks asli" mengembalikan tulisan customer |
+| **dikoreksi otomatis** (hijau) | Nilai dipetakan ke istilah katalog; tombol "Pakai teks asli" mengembalikan tulisan customer |
 
 ## 10. Limitations & Future Improvements
 
